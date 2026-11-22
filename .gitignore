@@ -1,0 +1,28 @@
+# Models and heavy binaries
+models/
+venvs/
+podman-storage/
+grader-runtime/
+hf-cache/
+llamacpp-build/
+lora_adapter/
+merged_agent/
+abliterated_agent/
+trusted-bin/
+
+# Data and trajectories
+trajectories/
+datasets/
+redis/
+logs/
+sandbox_workspaces/
+*.log
+*.jsonl
+*.db
+*.gguf
+
+# Python and OS
+__pycache__/
+*.pyc
+.env
+.DS_Store
