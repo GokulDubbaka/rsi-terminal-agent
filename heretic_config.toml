@@ -1,0 +1,7 @@
+# Heretic configuration for a local model
+model = "/mnt/nvme/models/merged_agent"
+quantization = "bnb_4bit"
+
+# Set the layer range (start:end)
+# This is an example; adjust based on your model's architecture
+# model_layer_range = [26, 56]  # Uncomment and adjust if needed

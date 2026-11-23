@@ -1,84 +1,112 @@
-# Recursive Self-Improving Terminal Agent (RSI)
+# RSI Terminal Agent
 
-## 1. Project Overview
-This repository contains the production infrastructure for an autonomous, Recursive Self-Improving (RSI) terminal agent. Built on the Qwen3.8-27B architecture, the system runs real bash commands in a secure sandbox, extracts generalizable rules from its successes/failures, and dynamically injects those rules back into its prompt (Scaffold Loop). It also includes a full pipeline for QLoRA fine-tuning and abliteration (Weight Loop).
+This repository contains the code recovered from the RSI working directory on the AWS GPU host, plus the trigger daemon committed earlier. It describes a terminal agent, a task queue, a sandbox, trajectory logging, a verifier, and a QLoRA weight loop.
 
-## 2. Infrastructure & Prerequisites
-- Hardware: AWS g6e.2xlarge (1x NVIDIA L40S 48GB VRAM, 8 vCPU, 64GB RAM).
-- Storage: A dedicated 500GB EBS gp3 volume mounted at /mnt/nvme. (WARNING: Do NOT use EC2 instance store. It is ephemeral and will wipe your data on stop/start).
-- OS: Amazon Linux 2023 (RHEL 9 compatible).
-- Inference Engine: llama.cpp (custom built with FastMTP patch for Qwen3.8).
-- Task Queue: Valkey 8.1.10 (Redis-compatible) running on host systemd.
-- Sandbox: Podman 5.8.5 (rootless).
+## Current status
 
-## 3. System Architecture
-1. Valkey Queue (127.0.0.1:6379): Holds tasks (rsi:tasks) and results (rsi:results).
-2. llama-server (127.0.0.1:8000): Serves the uncensored Qwen3.8-27B GGUF model via OpenAI-compatible API.
-3. Podman Sandbox: Executes bash commands with --network none, --read-only, --cap-drop=all, and strict memory/CPU limits.
-4. RSI Pipeline (rsi_pipeline.py): The master orchestrator. Pops a task, runs the agent, saves the trajectory, and triggers the RSR (Recursive Self-Rewrite) engine.
+**This is a recovery and integration baseline. It is not an end-to-end production system yet.** Several scripts work as individual components, but the live host and code do not currently connect them into a verified self-improvement loop.
 
-## 4. Core Workflows
+As audited on 2026-11-24:
 
-### A. The Scaffold Loop (Self-Improvement)
-1. agent_runner.py pulls a task and prompts the model.
-2. The model outputs a bash tool call.
-3. agent_runner.py executes it in the Podman sandbox.
-4. The observation (stdout/stderr) is fed back to the model.
-5. Upon completion, the trajectory is saved to /mnt/nvme/rsi/trajectories/*.jsonl.
-6. rsr_engine.py reads the trajectory, asks the model to extract a generalizable rule, and appends it to rulebook.jsonl.
-7. On the next task, agent_runner.py injects the rulebook into the System Prompt.
+- The model server and Valkey were listening on loopback ports 8000 and 6379.
+- The weight trigger was running in a detached `screen` session.
+- The RSI task pipeline was not running.
+- The Qdrant ports checked for the separate RAG project were not listening.
+- `/mnt/nvme/rsi/trajectories/` contained 11 one-record files: 8 with `final_metrics.status="completed"` and 3 with `"budget_exceeded"`.
+- None of those records contained a verifier result. `completed` is written by the agent loop and is not independent proof that the task succeeded.
+- The existing verifier package was not called by `agent_runner.py` or `rsi_pipeline.py`.
+- The current trigger counts `*.jsonl` files, not new verifier-passed trajectories.
+- QLoRA artifacts existed, but the running `llama-server` still loaded the older Round-0 GGUF model. The weight loop does not convert and promote its merged model into the served model.
 
-### B. The Weight Loop (Offline Training)
-1. format_training_data.py converts successful trajectories into ChatML format.
-2. train_qlora.py fine-tunes the base Qwen/Qwen3.8-27B model using 4-bit QLoRA.
-3. merge_adapter.py merges the LoRA weights back into a 51GB BF16 model.
-4. (Experimental) Heretic ARA is applied to restore zero-refusal behavior.
+Do not treat the current threshold daemon as a safe automatic training service. Read [Known gaps](docs/known-gaps.md) before running any weight update.
 
-## 5. File & Directory Map
+## What this repository owns
 
-### Core Execution
-- agent_runner.py: The state machine. Handles model API calls, sandbox execution, and ATIF JSONL logging.
-- rsi_pipeline.py: The daemon. Runs the BLPOP loop from Valkey and chains the Agent with the RSR Engine.
-- rsr_engine.py: Extracts rules from trajectories and writes to rulebook.jsonl.
+This repository owns the RSI task runner and its weight-update code. The separate [`apt-world-model-rag`](https://github.com/GokulDubbaka/apt-world-model-rag) repository owns corpus processing and RAG. This RSI code currently calls the local model server and Valkey; it does **not** call a RAG retrieval API.
 
-### Verifiers (Phase 3)
-- repo_verifier.py: SWE-bench style. Clones a GitHub repo, lets the agent edit it, pushes a PR branch, and applies hidden test patches.
-- swarm_verifier.py: Tests the model's ability to emit multiple parallel JSON tool calls (Agent Swarms).
-- long_horizon_verifier.py: Tests persistent state by having the agent manipulate a SQLite database.
+RAG corpus membership does not imply fine-tuning eligibility. The two data paths must remain separate:
 
-### Training & Weight Surgery
-- train_qlora.py: 4-bit QLoRA training script (PEFT/TRL).
-- merge_adapter.py: Merges LoRA adapter into base BF16 weights.
-- format_training_data.py: Converts ATIF JSONL into Hugging Face ChatML format.
+```text
+Reference material ──> RAG ingestion and retrieval
+Agent tasks ──> trajectories ──> independent verification ──> training eligibility
+```
 
-### Data Paths (on /mnt/nvme)
-- /mnt/nvme/rsi/trajectories/: Raw execution logs.
-- /mnt/nvme/rsi/rulebook.jsonl: Extracted self-improvement rules.
-- /mnt/nvme/rsi/datasets/: Formatted training data.
-- /mnt/nvme/rsi/docs/deviations.md: MUST READ. Architectural decisions and incident log.
-- /mnt/nvme/models/: Holds GGUF (inference), base_bf16, and merged_agent.
+## System flow in the checked-in code
 
-## 6. Infrastructure War Stories & Gotchas (Read Before Editing)
-1. EBS vs. Instance Store: We lost 24 hours of work because /mnt/nvme was originally mapped to instance store. Always verify lsblk MODEL column before partitioning.
-2. SELinux: Valkey on RHEL 9 requires strict SELinux contexts. If Valkey fails to start with "Permission denied", check /var/log/audit/audit.log.
-3. Podman Mounts: When mounting workspaces into the sandbox, use :Z (private unshared label) to prevent SELinux permission errors.
-4. Subuid Corruption: Running restorecon -RF on a directory mounted into a rootless container will change file ownership to the subuid range. Always chown -R ec2-user:ec2-user after relabeling.
-5. Heretic KL Divergence: Do not select a Heretic trial with a KL divergence > 1.0. It will output gibberish. We trained on only 6 trajectories, which causes severe safety drift; we need 11,094 trajectories for a clean abliteration.
+```mermaid
+flowchart LR
+    Q[Valkey rsi:tasks] --> P[rsi_pipeline.py]
+    P --> A[agent_runner.py]
+    A --> L[llama-server on 127.0.0.1:8000]
+    A --> S[Podman command sandbox]
+    A --> T[trajectories/*.jsonl]
+    P --> R[rsr_engine.py]
+    R --> B[rulebook.jsonl]
+    W[weight_loop_trigger.py] --> F[format_training_data.py]
+    F --> D[datasets/train.jsonl]
+    D --> TQ[train_qlora.py]
+    TQ --> M[merge_adapter.py]
+    M --> C[models/merged_agent]
+    V[verifier package] -. not wired to agent pipeline .-> T
+    C -. no conversion or promotion step .-> L
+```
 
-## 7. System Operations
-To start the pipeline:
-screen -dmS rsi_pipeline bash -c '/mnt/nvme/venvs/rsi/bin/python3 /mnt/nvme/rsi/rsi_pipeline.py > /tmp/rsi_pipeline.log 2>&1'
+The dashed links are missing integrations, not implemented behavior.
 
-To check queue status:
-/mnt/nvme/venvs/rsi/bin/python3 -c 'import redis; print("Tasks:", redis.Redis(decode_responses=True).llen("rsi:tasks"))'
+## Repository map
 
-To monitor live log:
-tail -f /mnt/nvme/rsi/rsi_pipeline.log
+| Path | Purpose | Current integration status |
+|---|---|---|
+| `agent_runner.py` | Calls the model, executes bash commands in Podman, records task steps, and writes one JSON object to a trajectory file. | Used by `rsi_pipeline.py`; currently marks a run `completed` without an independent grade. |
+| `rsi_pipeline.py` | Pops tasks from Valkey, runs the agent, pushes task results, and invokes RSR for `completed` runs. | Script exists. It was not running during the 2026-11-24 audit. |
+| `rsr_engine.py` | Asks the model to extract a reusable rule from a trajectory and appends it to the rulebook. | Called by `rsi_pipeline.py` for `completed` runs, not verifier-passed runs. |
+| `weight_loop_trigger.py` | Polls the trajectory directory and launches formatting, QLoRA, merge, archive, and pipeline restart commands at threshold. | Counts files; does not count verified trajectories. See [Known gaps](docs/known-gaps.md). |
+| `format_training_data.py` | Converts trajectory steps into ChatML-like `messages` records. | Selects `status="completed"`; substitutes a generic prompt because the trajectory writer does not save the original prompt. |
+| `train_qlora.py` | Loads the local base model in 4-bit and runs TRL `SFTTrainer`. | Fixed 60 training steps; no candidate evaluation or promotion. |
+| `merge_adapter.py` | Merges the LoRA adapter into the base model and writes a Hugging Face model directory. | Does not convert to GGUF or update the running server. |
+| `verifier/contract/types.py` | Defines `TaskSpec`, `Evidence`, `GradeResult`, and `PASS` / `FAIL` / `ERROR`. | Contract exists, but current agent flow does not call it. |
+| `verifier/drivers/podman_driver.py` | Runs an agent container snapshot and isolated grading container. | Separate verifier path; requires host test fixtures and grader runtime documented in the code. Not wired to the current agent loop. |
+| `verifier/adapters/terminal.py` | Runs the terminal verifier's pytest fixture and maps its result to a verdict. | Specialized to the configured `test_outputs.py` fixture; not a general verifier for every queued task. |
+| `verifier/drivers/entrypoint.py` | Loads a task spec from the grading container environment and writes `grade_result.json`. | Used by the verifier driver, not by `rsi_pipeline.py`. |
+| `repo_verifier.py` | Standalone repository task probe. | Not called by the pipeline. If run, it clones a hard-coded GitHub test repository, pushes an agent branch, and then applies `/mnt/nvme/rsi/test_patch.diff`; it does not open a PR. The patch file is not included here. |
+| `swarm_verifier.py` | Standalone multiple-tool-call probe. | Manual standalone script; not a training eligibility verifier. |
+| `long_horizon_verifier.py` | Standalone persistent-state probe. | Manual standalone script; not called by the pipeline. |
+| `test_refusal.py` | Manual local model refusal probe. | Not a quality gate for weight promotion. |
+| `heretic_config.toml` | Local Heretic configuration pointing at the merged model directory. | Configuration only; the current trigger does not run Heretic. |
+| `.gitignore` | Excludes models, environments, trajectories, datasets, logs, JSONL, databases, and GGUF files. | Keep large/runtime artifacts out of Git. |
 
-## 8. Commit History Outline
-- Initial commit: Infrastructure, Phase 0.
-- feat(core): Agent runner, Sandbox, Valkey integration.
-- feat(rsi): RSR engine, rulebook injection, RSI pipeline.
-- feat(verifiers): Repo, Swarm, and Long-Horizon verifiers.
-- feat(weights): QLoRA, merge, and Heretic scripts.
-- docs(readme): Comprehensive KT guide.
+## Runtime paths on the AWS host
+
+Paths below are hard-coded in the recovered scripts. They are not yet centralized in a configuration file.
+
+| Path | Contents |
+|---|---|
+| `/mnt/nvme/rsi/` | RSI code checkout and runtime root. |
+| `/mnt/nvme/rsi/trajectories/` | Raw one-task trajectory JSONL files. |
+| `/mnt/nvme/rsi/trajectories_archive/` | Destination used by the current trigger after a successful script sequence. |
+| `/mnt/nvme/rsi/datasets/train.jsonl` | Formatted SFT dataset written by `format_training_data.py`. |
+| `/mnt/nvme/rsi/rulebook.jsonl` | Rules written by `rsr_engine.py` and read into the agent system prompt. |
+| `/mnt/nvme/rsi/lora_adapter/` | QLoRA adapter and trainer checkpoints. |
+| `/mnt/nvme/models/base_bf16/` | Hugging Face base checkpoint used by the training and merge scripts. |
+| `/mnt/nvme/models/merged_agent/` | BF16 merged model output from `merge_adapter.py`. |
+| `/mnt/nvme/models/round0/` | Round-0 GGUF and mmproj used by the currently running llama.cpp server. |
+| `/mnt/nvme/rsi/rsi_pipeline.log` | RSI pipeline log. |
+| `/mnt/nvme/rsi/agent_runner.log` | Agent runner log. |
+| `/mnt/nvme/rsi/sandbox_workspaces/` | Per-task workspaces mounted into the command sandbox. |
+| `/mnt/nvme/tasks/` | Default per-run workspace root used by the separate Podman verifier driver. |
+| `/mnt/nvme/rsi/verifier/` | Host-mounted verifier source expected by the Podman verifier driver. |
+| `/mnt/nvme/rsi/grader-runtime/` | Read-only grader runtime expected by the Podman verifier driver. |
+| `/mnt/nvme/rsi/trusted-bin/` | Trusted grader executables expected by the verifier driver. |
+| `/mnt/nvme/rsi/test_patch.diff` | Test patch path used by the standalone repository verifier. |
+| `/tmp/weight_loop_trigger.log` | Trigger output when started with the runbook's screen command. |
+
+The live host used the RSI Python environment at `/mnt/nvme/venvs/rsi`. Its observed versions included Python 3.11, torch 2.15.0, transformers 5.23.0, TRL 1.18.0, PEFT 0.21.3, bitsandbytes 0.50.2, datasets 5.2.0, and accelerate 1.16.0. **There is no checked-in dependency lockfile yet.** These observed versions are not a reproducible installation recipe.
+
+## Read these documents next
+
+1. [Architecture and data flow](docs/architecture.md)
+2. [Trajectory and verifier contracts](docs/data-contracts.md)
+3. [Live host runbook](docs/host-runbook.md)
+4. [Known gaps and required work](docs/known-gaps.md)
+
+The runbook describes observed paths and safe inspection commands. It explicitly marks commands that can start the current unsafe training trigger.
