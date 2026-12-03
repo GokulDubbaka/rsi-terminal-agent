@@ -2,7 +2,7 @@
 
 **Status:** review draft; not sealed, implemented, or validated. Structural decisions are recorded here. Readiness remains blocked on the evidence listed at the end. Numeric thresholds must be frozen after baseline calibration and before any candidate result is viewed.
 
-**Host access note (2026-12-03):** the current AWS CLI identity did not show a running or SSM-managed L40S host in ap-south-2. The target host identity is unconfirmed; this is not evidence that the intended host is stopped.
+**Host access note (2026-12-03):** the current AWS CLI credentials found no running g6e.2xlarge in any enabled region and no SSM-managed host in ap-south-2. The target host identity remains unconfirmed; this is not proof that the intended host is stopped.
 
 ## 1. Goal and scope
 
