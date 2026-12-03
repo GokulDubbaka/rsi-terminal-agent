@@ -2,6 +2,8 @@
 
 **Status:** review draft; not sealed, implemented, or validated. Structural decisions are recorded here. Readiness remains blocked on the evidence listed at the end. Numeric thresholds must be frozen after baseline calibration and before any candidate result is viewed.
 
+**Host access note (2026-12-03):** the current AWS CLI identity did not show a running or SSM-managed L40S host in ap-south-2. The target host identity is unconfirmed; this is not evidence that the intended host is stopped.
+
 ## 1. Goal and scope
 
 Build a reliable agent system across five capability areas:
@@ -155,7 +157,7 @@ Use query decomposition as a measured ablation. Compare BM25, dense-only, hybrid
 
 Embed only document types assigned to the dense route. The estimate of about two million chunks from the reported corpus size assumes an unverified average chunk size; inventory and benchmark actual counts and throughput before choosing CPU or GPU embedding. Schedule L40S embedding away from serving and training.
 
-Treat all retrieved text as untrusted data. It cannot authorize an action or alter approval rules. Keep it separate from system instructions. Quarantine suspicious records from retrieval until disposition; maintain a named owner and backup, a daily queue report, an overdue alert, and a disposition target. Measure false suppression on benign reports that quote malicious commands. A screening classifier is not an execution boundary.
+Treat all retrieved text as untrusted data. It cannot authorize an action or alter approval rules. Keep it separate from system instructions. Quarantine suspicious records from retrieval until disposition; maintain a named owner and backup, a daily queue report, a two-business-day disposition target, overdue alerts, and rescan records when their content changes. Measure false suppression on benign reports that quote malicious commands. A screening classifier is not an execution boundary.
 
 RAG source data is not automatically SFT data. Unknown or incompatible license means ineligible. Start with no RAG-source SFT; test only a small, hypothesis-driven selection under a GPU-hour cap and held-out task evaluation. Do not run one QLoRA experiment per source by default.
 
