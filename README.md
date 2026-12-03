@@ -104,6 +104,8 @@ The live host used the RSI Python environment at `/mnt/nvme/venvs/rsi`. Its obse
 
 ## Read these documents next
 
+0. [System design v1.0 (review draft)](docs/system-design-v1.0.md) — architecture, decisions, and evidence still needed before sealing.
+
 1. [Architecture and data flow](docs/architecture.md)
 2. [Trajectory and verifier contracts](docs/data-contracts.md)
 3. [Live host runbook](docs/host-runbook.md)
